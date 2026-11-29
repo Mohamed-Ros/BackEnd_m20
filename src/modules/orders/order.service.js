@@ -17,6 +17,7 @@ const { generateOrderNumber, generateUserId } = require('../../utils/helpers/ord
 const { normalizePhone } = require('../../utils/helpers/phoneNormalizer');
 const { getGovernorateRate, EGYPT_GOVERNORATES } = require('../../utils/helpers/governorates');
 const AppError = require('../../utils/errors/appError');
+const TelegramService = require('../telegram/telegram.service');
 const { ErrorCodes } = require('../../utils/errors/errorCodes');
 
 class OrderService {
@@ -377,6 +378,9 @@ class OrderService {
     if (validatedCoupon) {
       await Coupon.findByIdAndUpdate(validatedCoupon._id, { $inc: { usedCount: 1 } });
     }
+
+    // Telegram alert to store admins (non-blocking, never throws)
+    TelegramService.notifyNewOrder(order._id);
 
     // Fire server-side Meta Conversions API (CAPI) for Purchase event (non-blocking)
     sendMetaCapiPurchase({
@@ -1210,6 +1214,11 @@ class OrderService {
 
     await order.save();
 
+    // Tell the admins when a status changes outside the Telegram bot
+    if (!adminUser?.viaTelegram && order.orderStatus !== prevOrderStatus) {
+      TelegramService.notifyStatusChange(order._id, prevOrderStatus);
+    }
+
     // Notify customer by email when fulfillment status advances
     const statusToNotify = ['confirmed', 'processing', 'shipped', 'delivered'];
     const recipientEmail = order.customerEmail || order.customer?.email;
@@ -1671,6 +1680,8 @@ class OrderService {
         await order.save();
       }
     }
+
+    TelegramService.notifyNewOrder(order._id, '📝 طلب يدوي جديد');
 
     return order;
   }

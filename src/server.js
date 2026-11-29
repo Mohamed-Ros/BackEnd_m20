@@ -4,6 +4,7 @@ const connectDB = require('./config/database');
 const logger = require('./utils/helpers/logger');
 const EmailService = require('./utils/email/emailService');
 const { startPaymentProofCleanupJob } = require('./jobs/cleanupPaymentProofs');
+const { startTelegramBot, stopTelegramBot } = require('./modules/telegram/telegram.bot');
 
 // Handle Uncaught Exceptions
 process.on('uncaughtException', (err) => {
@@ -27,11 +28,13 @@ const startServer = async () => {
       logger.info(`[SERVER] M20 Backend server running in ${env.env} mode on port ${env.port}`);
       // Non-blocking startup SMTP verification so misconfigurations surface immediately
       EmailService.verifyConnection().catch(() => {});
+      startTelegramBot().catch(() => {});
     });
 
     // Graceful shutdown for process managers (PM2, Docker, Render, Railway)
     const shutdown = (signal) => {
       logger.info(`[SERVER] ${signal} received, shutting down gracefully...`);
+      stopTelegramBot();
       server.close(async () => {
         try {
           await require('mongoose').connection.close();
