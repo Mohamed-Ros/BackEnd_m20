@@ -46,7 +46,37 @@ const getLiquidInventory = async (req, res, next) => {
   }
 };
 
+const update = async (req, res, next) => {
+  try {
+    const batch = await batchService.updateBatch(req.params.id, req.body, req.user?._id);
+    return sendResponse(res, 200, 'Production batch updated successfully', batch);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const remove = async (req, res, next) => {
+  try {
+    const result = await batchService.deleteBatch(req.params.id, req.user?._id);
+    return sendResponse(res, 200, 'Production batch deleted and stock reversed', result);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const cancel = async (req, res, next) => {
+  try {
+    const batch = await batchService.cancelBatch(req.params.id, req.body?.reason || '', req.user?._id);
+    return sendResponse(res, 200, 'Production batch cancelled and stock reversed', batch);
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
+  update,
+  remove,
+  cancel,
   getAll,
   getById,
   create,

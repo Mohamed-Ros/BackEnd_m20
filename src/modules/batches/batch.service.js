@@ -40,10 +40,16 @@ const getBatchById = async (id) => {
 };
 
 const generateBatchNumber = async () => {
-  const count = await ProductionBatch.countDocuments();
+  // Count-based sequence, skipping numbers already taken (batches can be deleted,
+  // so the count alone may point at an existing number).
+  let seqNum = (await ProductionBatch.countDocuments()) + 1;
   const year = new Date().getFullYear();
-  const seq = String(count + 1).padStart(4, '0');
-  return `BATCH-${year}-${seq}`;
+  for (;;) {
+    const candidate = `BATCH-${year}-${String(seqNum).padStart(4, '0')}`;
+    const exists = await ProductionBatch.exists({ batchNumber: candidate });
+    if (!exists) return candidate;
+    seqNum += 1;
+  }
 };
 
 /**
@@ -503,7 +509,9 @@ const createAndConfirmBatch = async (data = {}, userId) => {
   fragrance.finishedLiquidCostPerGram = newWeightedLiquidCost;
   fragrance.totalProducedLiquidGrams = (fragrance.totalProducedLiquidGrams || 0) + liquidToAdd;
   if (!fragrance.currentFormula) fragrance.currentFormula = formula._id;
-  await fragrance.save();
+  // Only liquid-inventory fields change here; skip full validation so older/demo products
+  // with incomplete fields cannot fail the save after raw materials were already deducted.
+  await fragrance.save({ validateBeforeSave: false });
 
   // 6. Record StockMovement for Finished Liquid
   await StockMovement.create({
@@ -698,6 +706,116 @@ const convertBatchToFinishedProducts = async (batchId, payload, userId) => {
   return batch;
 };
 
+const getBatchLiquidGrams = (batch) => batch.netUsableWeightGrams || batch.finalBatchWeight || 0;
+
+/**
+ * Make sure the finished liquid this batch added is still in stock, so reversing it
+ * will not push the fragrance's liquid inventory below zero.
+ */
+const assertBatchLiquidReversible = async (batch) => {
+  if (!batch.fragrance) return;
+  const prod = await Product.findById(batch.fragrance);
+  if (!prod) return;
+  const liquid = getBatchLiquidGrams(batch);
+  const available = prod.finishedLiquidGrams || 0;
+  if (available + 0.01 < liquid) {
+    throw new AppError(
+      `لا يمكن تعديل/حذف التشغيلة ${batch.batchNumber}: أضافت ${Number(liquid.toFixed(2))} جم سائل، والمتبقي من ${prod.name} ${Number(available.toFixed(2))} جم فقط (الباقي تمت تعبئته أو استخدامه).`,
+      400
+    );
+  }
+};
+
+/**
+ * Undo every stock effect of a confirmed batch: give raw materials and alcohol back,
+ * and remove its finished liquid from the fragrance (re-averaging the liquid cost).
+ */
+const reverseBatchStock = async (batch, reason, userId) => {
+  for (const snap of batch.ingredientSnapshots) {
+    const mat = await RawMaterial.findById(snap.rawMaterial);
+    if (!mat) continue;
+    const before = mat.currentStock || 0;
+    mat.currentStock = before + snap.gramsUsed;
+    await mat.save();
+
+    await StockMovement.create({
+      itemType: 'RawMaterial',
+      rawMaterial: mat._id,
+      itemName: mat.name,
+      movementType: 'MANUAL_ADJUSTMENT',
+      quantityBefore: before,
+      quantityChange: snap.gramsUsed,
+      quantityAfter: mat.currentStock,
+      unit: 'gram',
+      unitCost: snap.costPerGramAtTime,
+      totalValue: snap.totalCost,
+      reason: `Reversal of batch ${batch.batchNumber}: ${reason}`,
+      referenceId: batch.batchNumber,
+      referenceType: 'ProductionBatch',
+      createdBy: userId
+    });
+  }
+
+  if (batch.alcoholRawMaterial && batch.alcoholWeight > 0) {
+    const alcMat = await RawMaterial.findById(batch.alcoholRawMaterial);
+    if (alcMat) {
+      const before = alcMat.currentStock || 0;
+      alcMat.currentStock = before + batch.alcoholWeight;
+      await alcMat.save();
+
+      await StockMovement.create({
+        itemType: 'RawMaterial',
+        rawMaterial: alcMat._id,
+        itemName: alcMat.name,
+        movementType: 'MANUAL_ADJUSTMENT',
+        quantityBefore: before,
+        quantityChange: batch.alcoholWeight,
+        quantityAfter: alcMat.currentStock,
+        unit: 'gram',
+        unitCost: batch.alcoholCostPerGramAtTime,
+        totalValue: batch.alcoholTotalCost,
+        reason: `Reversal of alcohol in batch ${batch.batchNumber}: ${reason}`,
+        referenceId: batch.batchNumber,
+        referenceType: 'ProductionBatch',
+        createdBy: userId
+      });
+    }
+  }
+
+  if (batch.fragrance) {
+    const prod = await Product.findById(batch.fragrance);
+    if (prod) {
+      const liquidToRemove = getBatchLiquidGrams(batch);
+      const prevLiquid = prod.finishedLiquidGrams || 0;
+      const prevCost = prod.finishedLiquidCostPerGram || 0;
+      const newLiquid = Math.max(0, prevLiquid - liquidToRemove);
+      const remainingValue = Math.max(0, (prevLiquid * prevCost) - (batch.totalBatchCost || 0));
+
+      prod.finishedLiquidGrams = newLiquid;
+      prod.finishedLiquidCostPerGram = newLiquid > 0 ? Number((remainingValue / newLiquid).toFixed(4)) : 0;
+      prod.totalProducedLiquidGrams = Math.max(0, (prod.totalProducedLiquidGrams || 0) - liquidToRemove);
+      await prod.save({ validateBeforeSave: false });
+
+      await StockMovement.create({
+        itemType: 'FinishedLiquid',
+        product: prod._id,
+        itemName: `${prod.name} (Finished Liquid)`,
+        movementType: 'MANUAL_ADJUSTMENT',
+        quantityBefore: prevLiquid,
+        quantityChange: -liquidToRemove,
+        quantityAfter: prod.finishedLiquidGrams,
+        unit: 'gram',
+        unitCost: batch.costPerGram || 0,
+        totalValue: Number((liquidToRemove * (batch.costPerGram || 0)).toFixed(2)),
+        reason: `Reversal of finished liquid from batch ${batch.batchNumber}: ${reason}`,
+        referenceId: batch.batchNumber,
+        referenceType: 'ProductionBatch',
+        createdBy: userId
+      });
+    }
+  }
+};
+
 const cancelBatch = async (batchId, reason = '', userId) => {
   const batch = await ProductionBatch.findById(batchId);
   if (!batch) {
@@ -708,89 +826,13 @@ const cancelBatch = async (batchId, reason = '', userId) => {
     throw new AppError('Cannot cancel a batch that has already been bottled into finished goods.', 400);
   }
 
+  if (batch.status === 'cancelled') {
+    throw new AppError('This batch is already cancelled.', 400);
+  }
+
   if (batch.status === 'confirmed') {
-    // Revert raw materials consumed
-    for (const snap of batch.ingredientSnapshots) {
-      const mat = await RawMaterial.findById(snap.rawMaterial);
-      if (mat) {
-        const before = mat.currentStock || 0;
-        mat.currentStock = before + snap.gramsUsed;
-        await mat.save();
-
-        await StockMovement.create({
-          itemType: 'RawMaterial',
-          rawMaterial: mat._id,
-          itemName: mat.name,
-          movementType: 'MANUAL_ADJUSTMENT',
-          quantityBefore: before,
-          quantityChange: snap.gramsUsed,
-          quantityAfter: mat.currentStock,
-          unit: 'gram',
-          unitCost: snap.costPerGramAtTime,
-          totalValue: snap.totalCost,
-          reason: `Reversal of cancelled batch ${batch.batchNumber}: ${reason}`,
-          referenceId: batch.batchNumber,
-          referenceType: 'ProductionBatch',
-          createdBy: userId
-        });
-      }
-    }
-
-    // Revert alcohol
-    if (batch.alcoholRawMaterial && batch.alcoholWeight > 0) {
-      const alcMat = await RawMaterial.findById(batch.alcoholRawMaterial);
-      if (alcMat) {
-        const before = alcMat.currentStock || 0;
-        alcMat.currentStock = before + batch.alcoholWeight;
-        await alcMat.save();
-
-        await StockMovement.create({
-          itemType: 'RawMaterial',
-          rawMaterial: alcMat._id,
-          itemName: alcMat.name,
-          movementType: 'MANUAL_ADJUSTMENT',
-          quantityBefore: before,
-          quantityChange: batch.alcoholWeight,
-          quantityAfter: alcMat.currentStock,
-          unit: 'gram',
-          unitCost: batch.alcoholCostPerGramAtTime,
-          totalValue: batch.alcoholTotalCost,
-          reason: `Reversal of alcohol in cancelled batch ${batch.batchNumber}: ${reason}`,
-          referenceId: batch.batchNumber,
-          referenceType: 'ProductionBatch',
-          createdBy: userId
-        });
-      }
-    }
-
-    // Revert finished liquid from product
-    if (batch.fragrance) {
-      const prod = await Product.findById(batch.fragrance);
-      if (prod) {
-        const liquidToRemove = batch.netUsableWeightGrams || batch.finalBatchWeight || 0;
-        const prevLiquid = prod.finishedLiquidGrams || 0;
-        prod.finishedLiquidGrams = Math.max(0, prevLiquid - liquidToRemove);
-        prod.totalProducedLiquidGrams = Math.max(0, (prod.totalProducedLiquidGrams || 0) - liquidToRemove);
-        await prod.save();
-
-        await StockMovement.create({
-          itemType: 'FinishedLiquid',
-          product: prod._id,
-          itemName: `${prod.name} (Finished Liquid)`,
-          movementType: 'MANUAL_ADJUSTMENT',
-          quantityBefore: prevLiquid,
-          quantityChange: -liquidToRemove,
-          quantityAfter: prod.finishedLiquidGrams,
-          unit: 'gram',
-          unitCost: batch.costPerGram || 0,
-          totalValue: Number((liquidToRemove * (batch.costPerGram || 0)).toFixed(2)),
-          reason: `Reversal of finished liquid from cancelled batch ${batch.batchNumber}: ${reason}`,
-          referenceId: batch.batchNumber,
-          referenceType: 'ProductionBatch',
-          createdBy: userId
-        });
-      }
-    }
+    await assertBatchLiquidReversible(batch);
+    await reverseBatchStock(batch, `cancelled${reason ? ` - ${reason}` : ''}`, userId);
   }
 
   batch.status = 'cancelled';
@@ -798,6 +840,127 @@ const cancelBatch = async (batchId, reason = '', userId) => {
   await batch.save();
 
   return batch;
+};
+
+/**
+ * Permanently delete a batch. A confirmed batch has its stock effects reversed first;
+ * a cancelled one was already reversed. Bottled batches cannot be deleted.
+ */
+const deleteBatch = async (batchId, userId) => {
+  const batch = await ProductionBatch.findById(batchId);
+  if (!batch) {
+    throw new AppError('Production batch not found', 404);
+  }
+
+  if (batch.status === 'bottled') {
+    throw new AppError('لا يمكن حذف تشغيلة تمت تعبئتها في زجاجات بالفعل.', 400);
+  }
+
+  if (batch.status === 'confirmed') {
+    await assertBatchLiquidReversible(batch);
+    await reverseBatchStock(batch, 'batch deleted', userId);
+  }
+
+  await ProductionBatch.deleteOne({ _id: batch._id });
+  return { _id: batch._id, batchNumber: batch.batchNumber };
+};
+
+/**
+ * Edit a confirmed batch.
+ * - Only date / notes changed: updated in place.
+ * - Weight, concentration, formula, fragrance or alcohol changed: the old batch's stock
+ *   effects are reversed and it is re-produced with the new values under the same
+ *   batch number (costs are recalculated at current raw-material prices).
+ */
+const updateBatch = async (batchId, data = {}, userId) => {
+  const batch = await ProductionBatch.findById(batchId);
+  if (!batch) {
+    throw new AppError('Production batch not found', 404);
+  }
+
+  if (batch.status !== 'confirmed') {
+    throw new AppError('لا يمكن تعديل إلا التشغيلات المؤكدة (غير المعبأة وغير الملغاة).', 400);
+  }
+
+  const pick = (...vals) => vals.find(v => v !== undefined && v !== null && v !== '');
+
+  const newFormulaId = String(pick(data.formulaId, data.formula, batch.formula));
+  const newFragranceId = String(pick(data.fragranceId, data.fragrance, batch.fragrance));
+  const newConcentration = Number(pick(data.concentration, data.concentrationPercent, batch.concentration));
+  const newAlcoholId = pick(data.alcoholRawMaterialId, batch.alcoholRawMaterial);
+  const weightGiven = pick(data.finalBatchWeight, data.totalWeightGrams, data.batchWeight);
+
+  let productionMode = batch.productionMode || 'bulk_weight';
+  let bottleCounts = batch.bottleCounts instanceof Map ? Object.fromEntries(batch.bottleCounts) : (batch.bottleCounts || {});
+  let newWeight = batch.finalBatchWeight;
+  if (data.bottleCounts && Object.values(data.bottleCounts).some(v => Number(v) > 0)) {
+    productionMode = 'bottle_count';
+    bottleCounts = data.bottleCounts;
+  } else if (weightGiven !== undefined) {
+    productionMode = 'bulk_weight';
+    bottleCounts = {};
+    newWeight = Number(weightGiven);
+  }
+  const newLoss = productionMode === 'bulk_weight'
+    ? Number(pick(data.productionLossGrams, batch.productionMode === 'bulk_weight' ? batch.productionLossGrams : 0, 0))
+    : 0;
+
+  const materialChanged =
+    newFormulaId !== String(batch.formula) ||
+    newFragranceId !== String(batch.fragrance) ||
+    Math.abs(newConcentration - batch.concentration) > 1e-9 ||
+    String(newAlcoholId || '') !== String(batch.alcoholRawMaterial || '') ||
+    productionMode !== (batch.productionMode || 'bulk_weight') ||
+    (productionMode === 'bulk_weight' && (Math.abs(newWeight - batch.finalBatchWeight) > 1e-9 || Math.abs(newLoss - (batch.productionLossGrams || 0)) > 1e-9)) ||
+    (productionMode === 'bottle_count' && data.bottleCounts !== undefined);
+
+  if (!materialChanged) {
+    if (data.productionDate) batch.productionDate = data.productionDate;
+    if (data.notes !== undefined) batch.notes = data.notes;
+    await batch.save();
+    return batch;
+  }
+
+  const newPayload = {
+    formulaId: newFormulaId,
+    fragranceId: newFragranceId,
+    concentration: newConcentration,
+    alcoholRawMaterialId: newAlcoholId ? String(newAlcoholId) : undefined,
+    productionMode,
+    bottleCounts: productionMode === 'bottle_count' ? bottleCounts : undefined,
+    finalBatchWeight: productionMode === 'bulk_weight' ? newWeight : undefined,
+    productionLossGrams: newLoss,
+    productionDate: data.productionDate || batch.productionDate,
+    notes: data.notes !== undefined ? data.notes : batch.notes,
+    batchCode: batch.batchNumber
+  };
+
+  // Validate everything before touching stock: the new recipe must fit in current
+  // stock plus what the old batch gives back, and the old liquid must still exist.
+  const preview = await previewBatchCalculation(newPayload);
+  const returned = {};
+  for (const snap of batch.ingredientSnapshots) {
+    const key = String(snap.rawMaterial);
+    returned[key] = (returned[key] || 0) + (snap.gramsUsed || 0);
+  }
+  if (batch.alcoholRawMaterial) {
+    const key = String(batch.alcoholRawMaterial);
+    returned[key] = (returned[key] || 0) + (batch.alcoholWeight || 0);
+  }
+  const stillShort = (preview.shortages || [])
+    .map(s => ({ ...s, missingGrams: Number((s.requiredGrams - s.availableGrams - (returned[String(s.rawMaterialId)] || 0)).toFixed(2)) }))
+    .filter(s => s.missingGrams > 0.01);
+  if (stillShort.length > 0) {
+    const desc = stillShort.map(s => `${s.name}: ناقص ${s.missingGrams} جم`).join('؛ ');
+    throw new AppError(`لا يمكن تعديل التشغيلة لعدم كفاية المواد الخام: ${desc}`, 400);
+  }
+  await assertBatchLiquidReversible(batch);
+
+  const originalCreator = batch.createdBy || userId;
+  await reverseBatchStock(batch, 'batch edited', userId);
+  await ProductionBatch.deleteOne({ _id: batch._id });
+
+  return createAndConfirmBatch(newPayload, originalCreator);
 };
 
 const getFinishedLiquidInventory = async () => {
@@ -863,5 +1026,7 @@ module.exports = {
   createAndConfirmBatch,
   convertBatchToFinishedProducts,
   cancelBatch,
+  deleteBatch,
+  updateBatch,
   getFinishedLiquidInventory
 };

@@ -259,7 +259,7 @@ const createFormulaVersion = async (id, data, userId) => {
   }
 
   return createFormula({
-    productId: existing.fragrance,
+    fragrance: existing.fragrance,
     ingredients: data.ingredients || existing.ingredients,
     notes: data.notes || existing.notes,
   }, userId);
