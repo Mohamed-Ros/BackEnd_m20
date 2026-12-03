@@ -39,6 +39,11 @@ const orderItemSchema = new mongoose.Schema(
       type: Number,
       default: 0
     },
+    // Grams actually taken from finished-liquid stock (can be less than liquidGramsConsumed when stock was short).
+    // Restocking must return this amount, not liquidGramsConsumed. Undefined on legacy orders.
+    liquidGramsDeducted: {
+      type: Number
+    },
     // Cost-table row used for this bottle at order time (bottle, oil, alcohol, rawShipping, box, card, marketing)
     costRow: {
       type: mongoose.Schema.Types.Mixed,

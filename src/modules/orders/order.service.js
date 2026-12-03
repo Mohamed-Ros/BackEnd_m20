@@ -344,12 +344,18 @@ class OrderService {
     });
 
     // Deduct finished liquid inventory for items
-    for (const vItem of validatedItems) {
+    let deductedChanged = false;
+    for (let i = 0; i < validatedItems.length; i++) {
+      const vItem = validatedItems[i];
       if (vItem.liquidGramsConsumed > 0) {
         const prod = await Product.findById(vItem.product);
         if (prod) {
           const prevLiquid = prod.finishedLiquidGrams || 0;
           prod.finishedLiquidGrams = Math.max(0, prevLiquid - vItem.liquidGramsConsumed);
+          if (order.items[i]) {
+            order.items[i].liquidGramsDeducted = prevLiquid - prod.finishedLiquidGrams;
+            deductedChanged = true;
+          }
           prod.totalConsumedLiquidGrams = (prod.totalConsumedLiquidGrams || 0) + vItem.liquidGramsConsumed;
           await prod.save();
 
@@ -359,7 +365,7 @@ class OrderService {
             itemName: `${prod.name} (Finished Liquid)`,
             movementType: 'SALE',
             quantityBefore: prevLiquid,
-            quantityChange: -vItem.liquidGramsConsumed,
+            quantityChange: -(prevLiquid - prod.finishedLiquidGrams),
             quantityAfter: prod.finishedLiquidGrams,
             unit: 'gram',
             unitCost: prod.finishedLiquidCostPerGram || 0,
@@ -371,6 +377,8 @@ class OrderService {
         }
       }
     }
+
+    if (deductedChanged) await order.save();
 
     // Deduct packaging materials (1 bottle, 1 sticker, 1 box per unit) from Raw Materials
     await OrderService.adjustPackagingForOrder(order, 'deduct', finalCustomerId);
@@ -588,6 +596,18 @@ class OrderService {
   /**
    * Deduct or restock 1 unit each of empty bottle, sticker, and presentation box per bottle sold
    */
+  /**
+   * Grams of finished liquid to put back for an order item: what was actually deducted.
+   * Legacy items (no liquidGramsDeducted) fall back to liquidGramsConsumed.
+   */
+  static liquidGramsToRestock(item) {
+    const deducted = Number(item.liquidGramsDeducted);
+    if (item.liquidGramsDeducted !== undefined && item.liquidGramsDeducted !== null && Number.isFinite(deducted)) {
+      return Math.max(0, deducted);
+    }
+    return item.liquidGramsConsumed || 0;
+  }
+
   static async adjustPackagingForOrder(order, action = 'deduct', adminUserId = null) {
     const isDeduct = action === 'deduct';
     for (const item of (order.items || [])) {
@@ -1037,7 +1057,8 @@ class OrderService {
           const prod = await Product.findById(item.product);
           if (prod) {
             const prevLiquid = prod.finishedLiquidGrams || 0;
-            prod.finishedLiquidGrams = prevLiquid + item.liquidGramsConsumed;
+            const restockGrams = OrderService.liquidGramsToRestock(item);
+            prod.finishedLiquidGrams = prevLiquid + restockGrams;
             prod.totalConsumedLiquidGrams = Math.max(0, (prod.totalConsumedLiquidGrams || 0) - item.liquidGramsConsumed);
             await prod.save();
 
@@ -1047,11 +1068,11 @@ class OrderService {
               itemName: `${prod.name} (Finished Liquid)`,
               movementType: 'RETURN',
               quantityBefore: prevLiquid,
-              quantityChange: item.liquidGramsConsumed,
+              quantityChange: restockGrams,
               quantityAfter: prod.finishedLiquidGrams,
               unit: 'gram',
               unitCost: prod.finishedLiquidCostPerGram || 0,
-              totalValue: item.liquidGramsConsumed * (prod.finishedLiquidCostPerGram || 0),
+              totalValue: restockGrams * (prod.finishedLiquidCostPerGram || 0),
               reason: `Restocked from cancelled Order #${order.orderNumber}`,
               referenceId: order.orderNumber,
               referenceType: 'Order',
@@ -1070,6 +1091,7 @@ class OrderService {
           if (prod) {
             const prevLiquid = prod.finishedLiquidGrams || 0;
             prod.finishedLiquidGrams = Math.max(0, prevLiquid - item.liquidGramsConsumed);
+            item.liquidGramsDeducted = prevLiquid - prod.finishedLiquidGrams;
             prod.totalConsumedLiquidGrams = (prod.totalConsumedLiquidGrams || 0) + item.liquidGramsConsumed;
             await prod.save();
 
@@ -1079,7 +1101,7 @@ class OrderService {
               itemName: `${prod.name} (Finished Liquid)`,
               movementType: 'SALE',
               quantityBefore: prevLiquid,
-              quantityChange: -item.liquidGramsConsumed,
+              quantityChange: -(prevLiquid - prod.finishedLiquidGrams),
               quantityAfter: prod.finishedLiquidGrams,
               unit: 'gram',
               unitCost: prod.finishedLiquidCostPerGram || 0,
@@ -1273,7 +1295,8 @@ class OrderService {
           const prod = await Product.findById(item.product);
           if (prod) {
             const prevLiquid = prod.finishedLiquidGrams || 0;
-            prod.finishedLiquidGrams = prevLiquid + item.liquidGramsConsumed;
+            const restockGrams = OrderService.liquidGramsToRestock(item);
+            prod.finishedLiquidGrams = prevLiquid + restockGrams;
             prod.totalConsumedLiquidGrams = Math.max(0, (prod.totalConsumedLiquidGrams || 0) - item.liquidGramsConsumed);
             await prod.save();
 
@@ -1283,11 +1306,11 @@ class OrderService {
               itemName: `${prod.name || item.productName} (Finished Liquid)`,
               movementType: 'RETURN',
               quantityBefore: prevLiquid,
-              quantityChange: item.liquidGramsConsumed,
+              quantityChange: restockGrams,
               quantityAfter: prod.finishedLiquidGrams,
               unit: 'gram',
               unitCost: prod.finishedLiquidCostPerGram || 0,
-              totalValue: item.liquidGramsConsumed * (prod.finishedLiquidCostPerGram || 0),
+              totalValue: restockGrams * (prod.finishedLiquidCostPerGram || 0),
               reason: `Physical inspection confirmed reusable: Returned Order #${order.orderNumber} restocked`,
               referenceId: order.orderNumber,
               referenceType: 'Order',
@@ -1718,7 +1741,8 @@ class OrderService {
             const prod = await Product.findById(item.product);
             if (prod) {
               const prevLiquid = prod.finishedLiquidGrams || 0;
-              prod.finishedLiquidGrams = prevLiquid + item.liquidGramsConsumed;
+              const restockGrams = OrderService.liquidGramsToRestock(item);
+              prod.finishedLiquidGrams = prevLiquid + restockGrams;
               prod.totalConsumedLiquidGrams = Math.max(0, (prod.totalConsumedLiquidGrams || 0) - item.liquidGramsConsumed);
               await prod.save();
               await StockMovement.create({
@@ -1727,11 +1751,11 @@ class OrderService {
                 itemName: `${prod.name} (Finished Liquid)`,
                 movementType: 'RETURN',
                 quantityBefore: prevLiquid,
-                quantityChange: item.liquidGramsConsumed,
+                quantityChange: restockGrams,
                 quantityAfter: prod.finishedLiquidGrams,
                 unit: 'gram',
                 unitCost: prod.finishedLiquidCostPerGram || 0,
-                totalValue: item.liquidGramsConsumed * (prod.finishedLiquidCostPerGram || 0),
+                totalValue: restockGrams * (prod.finishedLiquidCostPerGram || 0),
                 reason: `Restocked because Order #${order.orderNumber} was deleted`,
                 referenceId: order.orderNumber,
                 referenceType: 'Order',
