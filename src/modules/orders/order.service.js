@@ -1392,6 +1392,18 @@ class OrderService {
     return CashAccount.findOne({ active: true, $or: conditions }).sort({ createdAt: 1, _id: 1 });
   }
 
+  // Take back the customer money (sales net of refunds) a deleted order left in the cash accounts.
+  // Shipping fees are not touched: they are real costs tracked by their own expense records.
+  static async reverseOrderPayments(order, adminUser) {
+    const accounts = await CashAccount.find({ 'transactions.referenceId': order.orderNumber });
+    for (const account of accounts) {
+      const net = account.transactions
+        .filter((t) => t.referenceId === order.orderNumber && ['SALE', 'REFUND'].includes(t.type))
+        .reduce((sum, t) => sum + (t.amount || 0), 0);
+      await OrderService.postCashMovement(account._id, -net, `Payment reversed: Order #${order.orderNumber} was deleted`, order, adminUser);
+    }
+  }
+
   // Apply a signed amount to a cash account and log the movement
   static async postCashMovement(accountId, amount, description, order, adminUser) {
     if (!accountId || !amount) return;
@@ -1808,6 +1820,7 @@ class OrderService {
         await OrderService.adjustPackagingForOrder(order, 'restock', adminUser?._id);
         restocked += 1;
       }
+      await OrderService.reverseOrderPayments(order, adminUser);
       await Order.deleteOne({ _id: order._id });
     }
 
