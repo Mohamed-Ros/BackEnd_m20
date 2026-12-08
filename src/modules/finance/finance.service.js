@@ -14,10 +14,10 @@ const ensureDefaultAccounts = async () => {
   const count = await CashAccount.countDocuments();
   if (count === 0) {
     await CashAccount.create([
-      { name: 'Vodafone Cash', type: 'digital_wallet', accountIdentifier: '01012345678', balance: 0 },
-      { name: 'InstaPay', type: 'digital_wallet', accountIdentifier: 'm20.perfumes@instapay', balance: 0 },
+      { name: 'Vodafone Cash', type: 'digital_wallet', balance: 0 },
+      { name: 'InstaPay', type: 'digital_wallet', balance: 0 },
       { name: 'Cash on Hand', type: 'cash', accountIdentifier: 'Main Safe', balance: 0 },
-      { name: 'Bank Account', type: 'bank', accountIdentifier: 'CIB - Main', balance: 0 },
+      { name: 'Bank Account', type: 'bank', balance: 0 },
       { name: 'Payment Gateway', type: 'online_gateway', accountIdentifier: 'Fawaterk Gateway', balance: 0 }
     ]);
   }

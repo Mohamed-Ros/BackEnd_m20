@@ -1168,6 +1168,9 @@ class OrderService {
           });
         }
 
+        const prevAccountId = existingExpense?.paymentAccount ? String(existingExpense.paymentAccount) : null;
+        const prevAmount = existingExpense?.amount || 0;
+
         const expNotes = `Outbound: ${order.returnDetails.outboundShippingFee || 0} EGP | Return: ${order.returnDetails.returnShippingFee || 0} EGP. Reason: ${order.returnDetails.returnReason || 'Delivery Refused / Returned'}`;
 
         if (existingExpense) {
@@ -1209,8 +1212,18 @@ class OrderService {
           order.returnDetails.shippingExpenseId = newExpense._id;
           order.returnDetails.shippingExpenseRecorded = true;
         }
+
+        const saved = await Expense.findById(order.returnDetails.shippingExpenseId);
+        const nextAccountId = saved?.paymentAccount ? String(saved.paymentAccount) : null;
+        if (prevAccountId !== nextAccountId || prevAmount !== totalShippingCharge) {
+          await OrderService.postCashMovement(prevAccountId, prevAmount, `Return shipping reversed: Order #${order.orderNumber}`, order, adminUser);
+          await OrderService.postCashMovement(nextAccountId, -totalShippingCharge, `Return shipping: Order #${order.orderNumber}`, order, adminUser);
+        }
       } else if (totalShippingCharge === 0 && order.returnDetails.shippingExpenseId) {
-        await Expense.findByIdAndDelete(order.returnDetails.shippingExpenseId);
+        const removed = await Expense.findByIdAndDelete(order.returnDetails.shippingExpenseId);
+        if (removed) {
+          await OrderService.postCashMovement(removed.paymentAccount, removed.amount, `Return shipping reversed: Order #${order.orderNumber}`, order, adminUser);
+        }
         order.returnDetails.shippingExpenseId = null;
         order.returnDetails.shippingExpenseRecorded = false;
       }
@@ -1367,6 +1380,37 @@ class OrderService {
     return order;
   }
 
+  // Default treasury for a payment method. Never falls back to an unrelated or operating account.
+  static async findAccountForPaymentMethod(paymentMethod) {
+    const byMethod = {
+      vodafone_cash: [{ name: /vodafone|فودافون/i }],
+      instapay: [{ name: /insta|انستا|إنستا/i }],
+      fawaterk: [{ type: 'online_gateway' }],
+      card: [{ type: 'online_gateway' }]
+    };
+    const conditions = byMethod[paymentMethod] || [{ type: 'cash' }];
+    return CashAccount.findOne({ active: true, $or: conditions }).sort({ createdAt: 1, _id: 1 });
+  }
+
+  // Apply a signed amount to a cash account and log the movement
+  static async postCashMovement(accountId, amount, description, order, adminUser) {
+    if (!accountId || !amount) return;
+    const account = await CashAccount.findById(accountId);
+    if (!account) return;
+    account.balance = (account.balance || 0) + amount;
+    account.transactions.push({
+      type: amount < 0 ? 'EXPENSE' : 'MANUAL_ADJUSTMENT',
+      amount,
+      balanceAfter: account.balance,
+      referenceId: order.orderNumber,
+      referenceType: 'ORDER',
+      description,
+      createdBy: adminUser?._id || null,
+      date: new Date()
+    });
+    await account.save();
+  }
+
   /**
    * Admin: Process customer refund for a returned paid order
    */
@@ -1395,7 +1439,11 @@ class OrderService {
     } else if (order.cashAccount) {
       selectedAccount = await CashAccount.findById(order.cashAccount);
     } else {
-      selectedAccount = await CashAccount.findOne({ active: true });
+      selectedAccount = await OrderService.findAccountForPaymentMethod(order.paymentMethod);
+    }
+
+    if (!selectedAccount) {
+      throw new AppError('Choose the cash account to refund from.', 400);
     }
 
     if (selectedAccount) {
@@ -1442,6 +1490,10 @@ class OrderService {
       throw new AppError('Order not found.', 404, ErrorCodes.ORDER_NOT_FOUND, 'OrderService.verifyOrderPayment');
     }
 
+    if (order.paymentStatus === 'paid') {
+      throw new AppError('This order payment is already verified.', 400);
+    }
+
     order.paymentStatus = 'paid';
     if (order.orderStatus === 'pending') {
       order.orderStatus = 'confirmed';
@@ -1455,22 +1507,11 @@ class OrderService {
     if (cashAccountId) {
       selectedCashAccount = await CashAccount.findById(cashAccountId);
     } else {
-      // Find matching cash account by payment method or first active account
-      if (order.paymentMethod === 'vodafone_cash') {
-        selectedCashAccount = await CashAccount.findOne({
-          active: true,
-          $or: [{ type: 'digital_wallet' }, { name: /vodafone/i }, { name: /فودافون/i }]
-        });
-      } else if (order.paymentMethod === 'instapay') {
-        selectedCashAccount = await CashAccount.findOne({
-          active: true,
-          $or: [{ type: 'bank' }, { name: /instapay/i }, { name: /انستاباي/i }, { name: /إنستاباي/i }]
-        });
-      }
+      selectedCashAccount = await OrderService.findAccountForPaymentMethod(order.paymentMethod);
+    }
 
-      if (!selectedCashAccount) {
-        selectedCashAccount = await CashAccount.findOne({ active: true });
-      }
+    if (!selectedCashAccount) {
+      throw new AppError('Choose the cash account that received this payment.', 400);
     }
 
     const finalAmount = amountReceived !== null && amountReceived !== undefined ? Number(amountReceived) : order.total;
@@ -1681,7 +1722,7 @@ class OrderService {
       if (cashAccountId) {
         selectedAccount = await CashAccount.findById(cashAccountId);
       } else {
-        selectedAccount = await CashAccount.findOne({ active: true });
+        selectedAccount = await OrderService.findAccountForPaymentMethod(order.paymentMethod);
       }
 
       if (selectedAccount) {
