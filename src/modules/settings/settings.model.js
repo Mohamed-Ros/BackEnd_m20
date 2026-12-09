@@ -114,7 +114,8 @@ const settingsSchema = new mongoose.Schema(
         enabled: { type: Boolean, default: true },
         feePercent: { type: Number, default: 2.4 },
         feeInitialized: { type: Boolean, default: false }
-      }
+      },
+      accountsMigrated: { type: Boolean, default: false }
     },
     // Automatic Product Cost Defaults
     costDefaults: {

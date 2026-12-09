@@ -3,6 +3,59 @@ const CashAccount = require('../finance/cashAccount.model');
 const { DEFAULT_GOVERNORATE_RATES, EGYPT_GOVERNORATES } = require('../../utils/helpers/governorates');
 
 class SettingsService {
+  static async migratePaymentAccounts(settings) {
+    if (settings.payments?.accountsMigrated) return;
+
+    const accounts = [
+      {
+        pattern: /vodafone|فودافون/i,
+        name: 'Vodafone Cash',
+        identifier: settings.payments?.vodafoneCash?.number,
+        enabled: settings.payments?.vodafoneCash?.enabled !== false
+      },
+      {
+        pattern: /insta.?pay|انستا/i,
+        name: 'InstaPay',
+        identifier: settings.payments?.instaPay?.account,
+        enabled: settings.payments?.instaPay?.enabled !== false
+      }
+    ];
+
+    for (const paymentAccount of accounts) {
+      if (!paymentAccount.identifier) continue;
+
+      let account = await CashAccount.findOne({
+        type: 'digital_wallet',
+        name: paymentAccount.pattern
+      });
+      if (!account) {
+        try {
+          account = await CashAccount.create({
+            name: paymentAccount.name,
+            type: 'digital_wallet',
+            accountIdentifier: paymentAccount.identifier,
+            active: paymentAccount.enabled,
+            balance: 0
+          });
+        } catch (err) {
+          if (err.code !== 11000) throw err;
+          account = await CashAccount.findOne({
+            type: 'digital_wallet',
+            name: paymentAccount.pattern
+          });
+          if (!account) throw err;
+        }
+      }
+      if (!account.accountIdentifier) {
+        account.accountIdentifier = paymentAccount.identifier;
+        await account.save();
+      }
+    }
+
+    settings.payments.accountsMigrated = true;
+    await settings.save();
+  }
+
   /**
    * Get or initialize single settings document with guaranteed 27 whole-number rates
    */
@@ -43,6 +96,7 @@ class SettingsService {
    */
   static async getPublicSettings() {
     const settings = await this.getSettings();
+    await this.migratePaymentAccounts(settings);
     const digitalAccounts = await CashAccount.find({
       active: true,
       type: 'digital_wallet'
