@@ -58,19 +58,19 @@ class SettingsService {
       },
       payments: {
         vodafoneCash: {
-          enabled: settings.payments.vodafoneCash?.enabled,
-          number: settings.payments.vodafoneCash?.number,
+          enabled: settings.payments.vodafoneCash?.enabled !== false,
+          number: settings.payments.vodafoneCash?.number || '',
           feePercent: settings.payments.vodafoneCash?.feePercent || 0,
           instructions: settings.payments.vodafoneCash?.instructions
         },
         instaPay: {
-          enabled: settings.payments.instaPay?.enabled,
-          account: settings.payments.instaPay?.account,
+          enabled: settings.payments.instaPay?.enabled !== false,
+          account: settings.payments.instaPay?.account || '',
           feePercent: settings.payments.instaPay?.feePercent || 0,
           instructions: settings.payments.instaPay?.instructions
         },
         cod: {
-          enabled: settings.payments.cod?.enabled,
+          enabled: settings.payments.cod?.enabled !== false,
           feeAmount: settings.payments.cod?.feeAmount || 0
         },
         fawaterk: {
@@ -177,16 +177,30 @@ class SettingsService {
 
       if (data.payments) {
         if (data.payments.vodafoneCash) {
+          const currentVodafone = settings.payments.vodafoneCash?.toObject?.() || settings.payments.vodafoneCash || {};
           settings.payments.vodafoneCash = {
-            ...settings.payments.vodafoneCash.toObject(),
+            ...currentVodafone,
             ...data.payments.vodafoneCash
           };
+          if (data.payments.vodafoneCash.number !== undefined) {
+            settings.payments.vodafoneCash.number = String(data.payments.vodafoneCash.number).trim();
+          }
+          if (data.payments.vodafoneCash.instructions !== undefined) {
+            settings.payments.vodafoneCash.instructions = String(data.payments.vodafoneCash.instructions).trim();
+          }
         }
         if (data.payments.instaPay) {
+          const currentInstaPay = settings.payments.instaPay?.toObject?.() || settings.payments.instaPay || {};
           settings.payments.instaPay = {
-            ...settings.payments.instaPay.toObject(),
+            ...currentInstaPay,
             ...data.payments.instaPay
           };
+          if (data.payments.instaPay.account !== undefined) {
+            settings.payments.instaPay.account = String(data.payments.instaPay.account).trim();
+          }
+          if (data.payments.instaPay.instructions !== undefined) {
+            settings.payments.instaPay.instructions = String(data.payments.instaPay.instructions).trim();
+          }
         }
         if (data.payments.cod) {
           settings.payments.cod = {
