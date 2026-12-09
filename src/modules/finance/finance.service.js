@@ -111,13 +111,37 @@ const updateCashAccount = async (id, data) => {
     throw new AppError('Account not found', 404);
   }
 
-  if (data.name) account.name = data.name.trim();
+  if (data.name) {
+    const existing = await CashAccount.findOne({
+      _id: { $ne: id },
+      name: data.name.trim()
+    });
+    if (existing) {
+      throw new AppError(`Account with name "${data.name}" already exists.`, 400);
+    }
+    account.name = data.name.trim();
+  }
   if (data.type) account.type = data.type;
   if (data.accountIdentifier !== undefined) account.accountIdentifier = data.accountIdentifier;
   if (data.notes !== undefined) account.notes = data.notes;
   if (data.active !== undefined) account.active = data.active;
 
   await account.save();
+  return account;
+};
+
+const deleteCashAccount = async (id) => {
+  const account = await CashAccount.findById(id);
+  if (!account) {
+    throw new AppError('Account not found', 404);
+  }
+  if ((account.balance || 0) !== 0) {
+    throw new AppError('Cannot delete an account with a non-zero balance', 400);
+  }
+  if (account.transactions?.length) {
+    throw new AppError('Cannot delete an account with existing financial transactions', 400);
+  }
+  await CashAccount.deleteOne({ _id: id });
   return account;
 };
 
@@ -570,6 +594,7 @@ module.exports = {
   getCashAccountById,
   createCashAccount,
   updateCashAccount,
+  deleteCashAccount,
   adjustAccountBalance,
   transferBetweenAccounts,
   getStockMovements,

@@ -1,4 +1,5 @@
 const Settings = require('./settings.model');
+const CashAccount = require('../finance/cashAccount.model');
 const { DEFAULT_GOVERNORATE_RATES, EGYPT_GOVERNORATES } = require('../../utils/helpers/governorates');
 
 class SettingsService {
@@ -42,6 +43,17 @@ class SettingsService {
    */
   static async getPublicSettings() {
     const settings = await this.getSettings();
+    const digitalAccounts = await CashAccount.find({
+      active: true,
+      type: 'digital_wallet'
+    }).select('name accountIdentifier');
+
+    const findPaymentAccount = (namePattern) =>
+      digitalAccounts.find((account) => namePattern.test(String(account.name || '')));
+
+    const vodafoneAccount = findPaymentAccount(/vodafone|فودافون/i);
+    const instaPayAccount = findPaymentAccount(/insta.?pay|انستا/i);
+
     return {
       storeName: settings.storeName,
       storeUrl: settings.storeUrl,
@@ -58,14 +70,14 @@ class SettingsService {
       },
       payments: {
         vodafoneCash: {
-          enabled: settings.payments.vodafoneCash?.enabled !== false,
-          number: settings.payments.vodafoneCash?.number || '',
+          enabled: !!vodafoneAccount && !!vodafoneAccount.accountIdentifier,
+          number: vodafoneAccount?.accountIdentifier || '',
           feePercent: settings.payments.vodafoneCash?.feePercent || 0,
           instructions: settings.payments.vodafoneCash?.instructions
         },
         instaPay: {
-          enabled: settings.payments.instaPay?.enabled !== false,
-          account: settings.payments.instaPay?.account || '',
+          enabled: !!instaPayAccount && !!instaPayAccount.accountIdentifier,
+          account: instaPayAccount?.accountIdentifier || '',
           feePercent: settings.payments.instaPay?.feePercent || 0,
           instructions: settings.payments.instaPay?.instructions
         },

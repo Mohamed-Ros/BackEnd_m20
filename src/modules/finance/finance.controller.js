@@ -74,6 +74,15 @@ const updateAccount = async (req, res, next) => {
   }
 };
 
+const deleteAccount = async (req, res, next) => {
+  try {
+    await financeService.deleteCashAccount(req.params.id);
+    return sendResponse(res, 200, 'Cash account deleted successfully', null);
+  } catch (err) {
+    next(err);
+  }
+};
+
 const adjustBalance = async (req, res, next) => {
   try {
     const account = await financeService.adjustAccountBalance(req.params.id, req.body, req.user?._id);
@@ -128,6 +137,7 @@ module.exports = {
   getAccountById,
   createAccount,
   updateAccount,
+  deleteAccount,
   adjustBalance,
   transfer,
   getMovements,
