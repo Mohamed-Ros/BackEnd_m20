@@ -25,7 +25,6 @@ class SettingsService {
       if (!paymentAccount.identifier) continue;
 
       let account = await CashAccount.findOne({
-        type: 'digital_wallet',
         name: paymentAccount.pattern
       });
       if (!account) {
@@ -40,14 +39,21 @@ class SettingsService {
         } catch (err) {
           if (err.code !== 11000) throw err;
           account = await CashAccount.findOne({
-            type: 'digital_wallet',
             name: paymentAccount.pattern
           });
           if (!account) throw err;
         }
       }
+      let accountChanged = false;
+      if (account.type !== 'digital_wallet') {
+        account.type = 'digital_wallet';
+        accountChanged = true;
+      }
       if (!account.accountIdentifier) {
         account.accountIdentifier = paymentAccount.identifier;
+        accountChanged = true;
+      }
+      if (accountChanged) {
         await account.save();
       }
     }
